@@ -30,11 +30,35 @@ def load_universe():
     return lst
 
 
-def fetch(code, start):
+def _get(symbol, start):
     try:
-        return fdr.DataReader(code, start)
+        df = fdr.DataReader(symbol, start)
+        return df if df is not None and len(df) else None
     except Exception:
         return None
+
+
+def naver_ok(start):
+    """네이버 금융(FinanceDataReader 기본 경로)이 이 서버에 주가를 주는지 한 번 확인.
+    2026-12-02부터 GitHub 서버(해외)에서 빈 값만 와서, 안 되면 처음부터 Yahoo로 받는다."""
+    return _get("005930", start) is not None
+
+
+def yahoo_symbol(code, market=None):
+    if not code.isdigit():
+        return f"YAHOO:{code}"  # 미국 종목(IREN 등)
+    return f"YAHOO:{code}.{'KS' if market == 'KOSPI' else 'KQ'}"
+
+
+def fetch(code, start, market=None, naver=True):
+    """네이버 → Yahoo 순서. 시장을 모르면(보유 종목) 코스피(.KS) 다음 코스닥(.KQ)을 시도."""
+    df = _get(code, start) if naver else None
+    if df is not None:
+        return df
+    if market is None and code.isdigit():
+        df = _get(yahoo_symbol(code, "KOSPI"), start)
+        return df if df is not None else _get(yahoo_symbol(code, "KOSDAQ"), start)
+    return _get(yahoo_symbol(code, market), start)
 
 
 def main():
@@ -50,8 +74,11 @@ def main():
     uni = load_universe()
     rows = uni.to_dict("records")
 
+    print("종목 수:", len(rows))
+    naver = naver_ok(start)
+    print("주가 출처:", "네이버" if naver else "Yahoo(네이버가 빈 값)")
     with ThreadPoolExecutor(max_workers=8) as ex:
-        dfs = list(ex.map(lambda r: fetch(r["Code"], start), rows))
+        dfs = list(ex.map(lambda r: fetch(r["Code"], start, r["Market"], naver), rows))
 
     cands, reasons, scanned, data_date = [], {}, 0, None
     for r, df in zip(rows, dfs):
@@ -82,14 +109,14 @@ def main():
         kospi = fdr.DataReader("KS11", start)["Close"].dropna()
         if kospi.index[-1].strftime("%Y-%m-%d") != data_date:   # 지수 데이터가 하루 늦으면 KODEX200으로 대체
             print("KS11 지연 → KODEX200(069500) 사용")
-            kospi = fdr.DataReader("069500", start)["Close"].dropna()
+            kospi = fetch("069500", start, "KOSPI", naver)["Close"].dropna()
         sectors = analyze_sectors(top, closes, kospi)
     except Exception as e:
         print("업종 분석 실패:", e)
 
     holdings = {}
     for code, name in HOLDINGS.items():
-        ind = compute(fetch(code, start))
+        ind = compute(fetch(code, start, naver=naver))
         holdings[name] = ({"code": code, **ind} if ind else {"code": code, "error": "데이터 없음"})
 
     result = {
