@@ -17,8 +17,32 @@ TOP_N = 20
 OUT = Path(__file__).parent / "data" / "latest.json"
 
 
+UNI_CACHE = Path(__file__).parent / "data" / "universe_cache.csv"
+
+
+def _listing():
+    """종목 목록. GitHub 예약 실행이 늦어 다음 날 오전에 돌면 그날 목록 파일이 아직 없어 404가 난다(2026-12-11).
+    그래서 KRX → KOSPI+KOSDAQ → 지난번 성공 때 저장한 목록 순서로 시도한다."""
+    import pandas as pd
+    cols = ["Code", "Name", "Market", "Marcap"]
+    for get in (lambda: fdr.StockListing("KRX"),
+                lambda: pd.concat([fdr.StockListing("KOSPI").assign(Market="KOSPI"),
+                                   fdr.StockListing("KOSDAQ").assign(Market="KOSDAQ")])):
+        try:
+            lst = get()
+            if len(lst) and set(cols) <= set(lst.columns):
+                lst[cols].to_csv(UNI_CACHE, index=False)
+                return lst
+        except Exception as e:
+            print("종목 목록 받기 실패, 다음 방법 시도:", type(e).__name__, e)
+    if UNI_CACHE.exists():
+        print("저장해 둔 종목 목록 사용:", UNI_CACHE)
+        return pd.read_csv(UNI_CACHE, dtype={"Code": str})
+    raise RuntimeError("종목 목록을 받을 수 없고 저장해 둔 목록도 없음")
+
+
 def load_universe():
-    lst = fdr.StockListing("KRX")
+    lst = _listing()
     lst = lst[lst["Market"].isin(["KOSPI", "KOSDAQ", "KOSDAQ GLOBAL"])]
     lst = lst[~lst["Name"].str.contains("스팩|리츠|우$|우B$|우C$", regex=True)]
     lst = lst[lst["Marcap"] >= MIN_MARCAP]
