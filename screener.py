@@ -18,23 +18,42 @@ OUT = Path(__file__).parent / "data" / "latest.json"
 
 
 UNI_CACHE = Path(__file__).parent / "data" / "universe_cache.csv"
+# FinanceDataReader가 종목 목록을 받아 오는 날짜별 파일 (KRX "최근 영업일" 날짜로 찾음)
+LISTING_URL = "https://raw.githubusercontent.com/FinanceData/fdr_krx_data_cache/refs/heads/master/data/listing/krx/{}.csv"
+LIST_COLS = ["Code", "Name", "Market", "Marcap"]
+
+
+def _usable(lst):
+    """시총 값이 채워진 목록만 사용 (주말·장중엔 파일이 없거나 시총이 빈 파일이 올라옴)."""
+    return lst is not None and len(lst) and set(LIST_COLS) <= set(lst.columns) and lst["Marcap"].notna().sum() > 100
 
 
 def _listing():
-    """종목 목록. GitHub 예약 실행이 늦어 다음 날 오전에 돌면 그날 목록 파일이 아직 없어 404가 난다(2026-12-11).
-    그래서 KRX → KOSPI+KOSDAQ → 지난번 성공 때 저장한 목록 순서로 시도한다."""
+    """종목 목록.
+    fdr.StockListing("KRX")는 KRX가 알려 주는 '오늘' 날짜의 파일을 받는데, 그 파일은 장마감 뒤(대략 15~17시)에야 올라온다.
+    예약 실행이 늦어져 다음 날 장중에 돌면 404, 주말엔 시총이 빈 파일이라 실패했다(2026-12-11, 12-12).
+    그래서 ① KRX → ② 오늘부터 7일 전까지 날짜별 파일 중 시총이 있는 가장 최근 것 → ③ 저장해 둔 목록 순서로 시도한다."""
     import pandas as pd
-    cols = ["Code", "Name", "Market", "Marcap"]
-    for get in (lambda: fdr.StockListing("KRX"),
-                lambda: pd.concat([fdr.StockListing("KOSPI").assign(Market="KOSPI"),
-                                   fdr.StockListing("KOSDAQ").assign(Market="KOSDAQ")])):
+    try:
+        lst = fdr.StockListing("KRX")
+        if _usable(lst):
+            lst[LIST_COLS].to_csv(UNI_CACHE, index=False)
+            return lst
+        print("KRX 목록에 시총이 비어 있음 → 지난 날짜 파일 시도")
+    except Exception as e:
+        print("KRX 목록 받기 실패 → 지난 날짜 파일 시도:", type(e).__name__, e)
+    today = datetime.now(KST).date()
+    for back in range(8):
+        day = (today - timedelta(days=back)).isoformat()
         try:
-            lst = get()
-            if len(lst) and set(cols) <= set(lst.columns):
-                lst[cols].to_csv(UNI_CACHE, index=False)
-                return lst
+            lst = pd.read_csv(LISTING_URL.format(day), dtype={"Code": str})
         except Exception as e:
-            print("종목 목록 받기 실패, 다음 방법 시도:", type(e).__name__, e)
+            print(day, "목록 파일 없음:", type(e).__name__)
+            continue
+        if _usable(lst):
+            print("종목 목록:", day, "파일 사용")
+            lst[LIST_COLS].to_csv(UNI_CACHE, index=False)
+            return lst
     if UNI_CACHE.exists():
         print("저장해 둔 종목 목록 사용:", UNI_CACHE)
         return pd.read_csv(UNI_CACHE, dtype={"Code": str})
